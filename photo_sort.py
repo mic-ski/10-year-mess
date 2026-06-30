@@ -46,7 +46,7 @@ from datetime import datetime
 
 SOURCE_DIR       = Path(r"Z:\ARCHIWUM_IPHONE_BUCKET")
 DEST_DIR         = Path(r"Z:\ARCHIWUM_IPHONE_PHOTOS")
-NOT_PHOTOS_DIR   = Path(r"Z:\ARCHIWUM_IPHONE_OTHER")
+OTHER_DIR        = Path(r"Z:\ARCHIWUM_IPHONE_OTHER")
 VIDEOS_DIR       = Path(r"Z:\ARCHIWUM_IPHONE_VIDEOS")
 SCREENSHOTS_DIR  = Path(r"Z:\ARCHIWUM_IPHONE_SCREENSHOTS")
 
@@ -379,7 +379,7 @@ def collect_files(source: Path) -> list[Path]:
     return files
 
 
-def process(source: Path, dest: Path, not_photos: Path, videos: Path, screenshots: Path, *,
+def process(source: Path, dest: Path, other: Path, videos: Path, screenshots: Path, *,
             dry_run: bool, move: bool, log: logging.Logger) -> tuple[dict, dict]:
     op = shutil.move if move else shutil.copy2
 
@@ -413,7 +413,7 @@ def process(source: Path, dest: Path, not_photos: Path, videos: Path, screenshot
             elif apple:
                 root, destination_label = dest, 'IPHONE'
             else:
-                root, destination_label = not_photos, 'NOT_PHOTOS'
+                root, destination_label = other, 'OTHER'
 
             dup_dir = root / "DUPLICATES"
             # Screenshots: year folder only — no month subfolder
@@ -437,6 +437,18 @@ def process(source: Path, dest: Path, not_photos: Path, videos: Path, screenshot
                 if not dry_run:
                     dup_dir.mkdir(parents=True, exist_ok=True)
                     op(str(src), str(dup_path))
+            elif target.exists() and abs(src.stat().st_size - target.stat().st_size) <= 2048:
+                # Near-duplicate: same timestamp, different MD5 but within 2 kB.
+                # Metadata-stripped copy of the same image — send to DUPLICATES.
+                # Not added to `seen` so the digest remains unregistered.
+                stem_nd, ext_nd = Path(new_name).stem, Path(new_name).suffix
+                dup_path = numbered_path(dup_dir, stem_nd, ext_nd)
+                log.info("NEAR-DUP  [%s]  %s  →  %s/DUPLICATES/%s",
+                         src_label, src.name, destination_label, dup_path.name)
+                stats['duplicates'] += 1
+                if not dry_run:
+                    dup_dir.mkdir(parents=True, exist_ok=True)
+                    op(str(src), str(dup_path))
             else:
                 seen[digest] = target
                 # Handle name collision (different content, same second — burst shots)
@@ -454,7 +466,7 @@ def process(source: Path, dest: Path, not_photos: Path, videos: Path, screenshot
                 elif apple:
                     stats['photos'] += 1
                 else:
-                    stats['not_photos'] += 1
+                    stats['other'] += 1
 
         except Exception as exc:
             print()  # newline so the error doesn't overwrite the progress line
@@ -479,8 +491,8 @@ def main():
                     metavar='DIR', help=f'Source dir (default: {SOURCE_DIR})')
     ap.add_argument('--dest', type=Path, default=DEST_DIR,
                     metavar='DIR', help=f'Apple photos/videos destination (default: {DEST_DIR})')
-    ap.add_argument('--not-photos', type=Path, default=NOT_PHOTOS_DIR,
-                    metavar='DIR', help=f'Non-Apple images destination (default: {NOT_PHOTOS_DIR})')
+    ap.add_argument('--other', type=Path, default=OTHER_DIR,
+                    metavar='DIR', help=f'Non-Apple images destination (default: {OTHER_DIR})')
     ap.add_argument('--videos', type=Path, default=VIDEOS_DIR,
                     metavar='DIR', help=f'Videos destination (default: {VIDEOS_DIR})')
     ap.add_argument('--screenshots', type=Path, default=SCREENSHOTS_DIR,
@@ -527,7 +539,7 @@ def main():
     row("Photos →  :", args.dest)
     row("Videos →  :", args.videos)
     row("Screens → :", args.screenshots)
-    row("Others →  :", args.not_photos)
+    row("Others →  :", args.other)
     row("Mode      :", 'DRY RUN (no files changed)' if dry_run else ('MOVE' if args.move else 'COPY'))
     print()
     row("Pillow     :", '✓ EXIF from JPEG/PNG/TIFF' if HAS_PIL else '✗ not installed')
@@ -545,7 +557,7 @@ def main():
 
     print()
     stats, by_source = process(
-        args.source, args.dest, args.not_photos, args.videos, args.screenshots,
+        args.source, args.dest, args.other, args.videos, args.screenshots,
         dry_run=dry_run,
         move=(args.move and not dry_run),
         log=log,
@@ -553,7 +565,7 @@ def main():
 
     # ── Summary ────────────────────────────────────────────────────────────────
     total_files = (stats.get('photos', 0) + stats.get('videos', 0)
-                   + stats.get('screenshots', 0) + stats.get('not_photos', 0)
+                   + stats.get('screenshots', 0) + stats.get('other', 0)
                    + stats.get('duplicates', 0))
     print()
     print(sep)
@@ -564,7 +576,7 @@ def main():
     row("Apple photos  →", f"{stats.get('photos', 0):>6}  files  →  {args.dest}")
     row("Videos        →", f"{stats.get('videos', 0):>6}  files  →  {args.videos}")
     row("Screenshots   →", f"{stats.get('screenshots', 0):>6}  files  →  {args.screenshots}")
-    row("Non-Apple imgs→", f"{stats.get('not_photos', 0):>6}  files  →  {args.not_photos}")
+    row("Other imgs    →", f"{stats.get('other', 0):>6}  files  →  {args.other}")
     row("Duplicates    →", f"{stats.get('duplicates', 0):>6}  files  →  .../DUPLICATES/")
     row("Errors        →", f"{stats.get('errors', 0):>6}")
     print()
