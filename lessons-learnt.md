@@ -5,12 +5,11 @@
 
 ## What We Built
 
-Two Python scripts to sort a 10-year accumulation of iPhone photos and videos:
+One Python script to sort a 10-year accumulation of iPhone photos and videos:
 
 | Script | Purpose |
 |---|---|
-| `photo_sort.py` | Main organizer — renames, filters and sorts all media |
-| `fix_duplicates.py` | One-time utility — fixes existing DUPLICATES folders |
+| `photo_sort.py` | Main organizer — renames, filters, sorts, and deduplicates all media |
 
 **Source:** `Z:\ARCHIWUM_IPHONE_BUCKET` (~109,000 files)
 
@@ -82,15 +81,17 @@ Inspected a real PNG file from the archive using Pillow:
 img.info.keys()
 # → ['xmp', 'XML:com.adobe.xmp', 'icc_profile', 'exif']
 ```
-Reading `img.info['xmp']` revealed:
+Reading `img.info['xmp']` revealed the XMP XML block containing:
 ```xml
 <exif:UserComment>
-  <rdf:li xml:lang="x-default">Screenshot</rdf:li>
+  <rdf:Alt>
+    <rdf:li xml:lang="x-default">Screenshot</rdf:li>
+  </rdf:Alt>
 </exif:UserComment>
 ```
 
 **Solution:**  
-Updated `is_screenshot()` to read `img.info['xmp']` via Pillow and do a simple case-insensitive string search for `"screenshot"` in the raw XMP XML. No XML parsing needed — if the word appears anywhere in the XMP, it is found. EXIF-based detection kept as fallback for HEIC/JPEG, filename as final fallback.
+Updated `is_screenshot()` to read `img.info['xmp']` via Pillow and search for the specific `rdf:Alt/rdf:li` structure using a regex. EXIF-based detection kept as fallback for HEIC/JPEG, filename as final fallback.
 
 **First attempt (wrong):**  
 Initially handled PNG as a special case by checking only the filename for "Screenshot". This failed because files had been renamed by third-party services and no longer had "Screenshot" in the name.
@@ -141,9 +142,65 @@ Introduced two distinct suffix conventions:
 | Suffix | Meaning | Location |
 |---|---|---|
 | `filename-1.jpg` | Same timestamp, **different** content (original + edited/trimmed) | Normal `YYYY\MM\` folder |
-| `filename(1).jpg` | **Identical** byte content (same file from multiple source folders) | `DUPLICATES\` folder only |
+| `filename(1).jpg` | Duplicate content (exact or near) | `DUPLICATES\` folder only |
 
 Created `dashed_unique_path()` for name collisions in the main folder. `numbered_path()` retained with parenthesis style for DUPLICATES.
+
+---
+
+### Issue 7 — Metadata-stripped copies landing in the year folder instead of DUPLICATES
+
+**Symptom:**  
+The SCREENSHOTS year folder contained pairs of visually identical files: one with full XMP metadata (~2 kB larger) and one without, the second getting a `-1` or `(1)` suffix instead of going to DUPLICATES.
+
+**Cause:**  
+When a screenshot is re-saved via AirDrop, Messages, or Files, iOS or the receiving app strips the XMP block, producing a copy that is byte-different (different MD5) but visually identical. The existing MD5-based duplicate check treated them as genuinely different files (burst/edited pair) and placed both in the year folder.
+
+**Solution:**  
+Added a near-duplicate branch between the exact-duplicate check and `dashed_unique_path`:
+```python
+elif target.exists() and abs(src.stat().st_size - target.stat().st_size) <= 2048:
+    # Near-duplicate: same timestamp, different MD5 but within 2 kB → DUPLICATES
+```
+Near-duplicates go to DUPLICATES with a `(n)` suffix. They are intentionally **not** added to `seen` — no target file is written at that path, so registering the digest there would create a ghost entry that could corrupt future lookups.
+
+---
+
+### Issue 8 — Broad XMP search causing false positives for screenshot detection
+
+**Symptom:**  
+After tightening the screenshot check to XMP only, some files without "Screenshot" visible in Windows Explorer's Details > Comments were still passing the check.
+
+**Cause:**  
+The initial XMP check was `'screenshot' in xmp.lower()` — a raw string search across the entire XMP block. The word "screenshot" can appear in other XMP fields: namespace URIs, embedded original filenames in tracking metadata (`xmpMM`), or other descriptive fields. Some non-screenshot files had "screenshot" elsewhere in their XMP.
+
+**Investigation:**  
+Added a `--debug FILE` mode to dump all XMP lines containing "UserComment" with context. This revealed two different XMP structures:
+
+Good file (Windows shows "Screenshot" in Comments):
+```xml
+<exif:UserComment>
+  <rdf:Alt>
+    <rdf:li xml:lang="x-default">Screenshot</rdf:li>
+  </rdf:Alt>
+</exif:UserComment>
+```
+
+Bad file (Windows shows nothing in Comments, but still matched our broad search):
+```xml
+<exif:UserComment>Screenshot</exif:UserComment>
+```
+Windows Explorer only renders the structured `rdf:Alt/rdf:li` form as Comments. The flat form is ignored by Windows.
+
+**Solution:**  
+Replaced the broad string search with a specific regex:
+```python
+re.compile(
+    r'<exif:UserComment>\s*<rdf:Alt>\s*<rdf:li[^>]*>\s*Screenshot\s*</rdf:li>',
+    re.IGNORECASE | re.DOTALL,
+)
+```
+This matches only the structured form that Windows and iOS treat as a valid Comments value.
 
 ---
 
@@ -164,7 +221,11 @@ Created `dashed_unique_path()` for name collisions in the main folder. `numbered
 
 7. **exifread `stop_tag` kept for dates but not for maker check.** Reading the Make tag requires a full tag scan because `LensMake` lives deep in the EXIF IFD, after `DateTimeOriginal`. Two separate reads are used: one fast (with `stop_tag`) for dates, one full for maker/screenshot detection.
 
-8. **XMP is a raw XML string — no parser needed.** Searching for a keyword like `"screenshot"` in the raw XMP bytes is simpler, faster, and more robust than parsing the XML tree.
+8. **XMP raw string search is not enough — match the specific element.** Searching for a keyword anywhere in XMP is fast but causes false positives. The correct approach is a regex targeting the exact XML element and structure that the OS reads (`<exif:UserComment><rdf:Alt><rdf:li>`).
+
+9. **Near-duplicates need a size threshold, not just MD5.** Metadata-stripped copies of the same image have different MD5s. A ≤ 2 kB size difference is a reliable heuristic to catch these without accidentally grouping genuine burst shots or edited versions (which differ by more).
+
+10. **Don't register near-duplicates in `seen`.** `seen` maps digest → destination path. Near-duplicates go to DUPLICATES, not the target path — adding them to `seen` would create a ghost entry pointing at a file that was never written there.
 
 ---
 
@@ -173,7 +234,6 @@ Created `dashed_unique_path()` for name collisions in the main folder. `numbered
 | File | Description |
 |---|---|
 | `photo_sort.py` | Main script |
-| `fix_duplicates.py` | DUPLICATES folder repair utility |
 | `README.txt` | Full usage documentation |
 | `lessons-learnt.md` | This file |
 | `requirements.txt` | `pip install` list |
