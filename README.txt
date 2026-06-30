@@ -1,5 +1,5 @@
 ================================================================================
-  iPhone Photo/Video Organizer — photo_sort.py + fix_duplicates.py
+  iPhone Photo/Video Organizer — photo_sort.py
 ================================================================================
 
 WHAT IT DOES
@@ -19,29 +19,37 @@ Scans Z:\ARCHIWUM_IPHONE_BUCKET recursively and for every photo/video it:
          All video files (MOV, MP4, etc.) regardless of origin
 
      Z:\ARCHIWUM_IPHONE_SCREENSHOTS\YYYY\
-         Screenshots detected via XMP/EXIF comment field (year folder only,
-         no month subfolder)
+         Screenshots detected via XMP exif:UserComment = "Screenshot"
+         (year folder only, no month subfolder)
 
      Z:\ARCHIWUM_IPHONE_OTHER\YYYY\MM\
          Everything else — non-Apple images, downloaded JPGs, received images
 
-  4. Detects exact duplicate files (by content, not name).
-     Duplicates go into a DUPLICATES\ subfolder inside whichever destination
-     they belong to, always with a numbered suffix:
+  4. Detects duplicate files and routes them to a DUPLICATES\ subfolder:
+
+     Exact duplicates (same MD5 hash) — byte-identical copies found anywhere
+     in the source. Always numbered:
          2025-04-18 22-02-48(1).jpg
          2025-04-18 22-02-48(2).jpg  ...
 
-  5. Two files with the same timestamp but different content (e.g. original +
-     edited version) are kept as separate files with a (1) suffix — they are
-     NOT treated as duplicates.
+     Near-duplicates (same timestamp, different MD5, size within 2 kB) —
+     metadata-stripped copies of the same image that differ only in their
+     embedded EXIF/XMP payload. Also routed to DUPLICATES\ with a numbered
+     suffix, keeping the version with the richer metadata in the main folder.
+
+  5. Two files with the same timestamp but genuinely different content (e.g.
+     original + edited version, size difference > 2 kB) are kept as separate
+     files with a dash suffix in the normal year/month folder:
+         2025-04-18 22-02-48.jpg
+         2025-04-18 22-02-48-1.jpg
 
 
 ROUTING PRIORITY (top to bottom)
 ---------------------------------
-  1. Video file?                      → ARCHIWUM_IPHONE_VIDEOS
-  2. Screenshot in EXIF/XMP comment?  → ARCHIWUM_IPHONE_SCREENSHOTS  (year only)
-  3. Apple Make tag in EXIF?          → ARCHIWUM_IPHONE_PHOTOS
-  4. Anything else                    → ARCHIWUM_IPHONE_OTHER
+  1. Video file?                          → ARCHIWUM_IPHONE_VIDEOS
+  2. Screenshot in XMP exif:UserComment?  → ARCHIWUM_IPHONE_SCREENSHOTS  (year only)
+  3. Apple Make tag in EXIF?              → ARCHIWUM_IPHONE_PHOTOS
+  4. Anything else                        → ARCHIWUM_IPHONE_OTHER
 
 
 REQUIREMENTS
@@ -59,8 +67,8 @@ Install the required libraries by running this once in a terminal:
   hachoir      reads creation date from MOV / MP4 video files
 
 
-HOW TO RUN — photo_sort.py
----------------------------
+HOW TO RUN
+-----------
 Open a terminal (PowerShell or Command Prompt) and navigate to this folder:
 
     cd C:\VSCODE\260629-photo-sort
@@ -82,8 +90,8 @@ Once verified and you no longer need the originals:
     python photo_sort.py --execute --move
 
 
-COMMAND REFERENCE — photo_sort.py
------------------------------------
+COMMAND REFERENCE
+------------------
   python photo_sort.py                    Dry run — preview only, no changes
   python photo_sort.py --execute          Copy files to destinations
   python photo_sort.py --execute --move   Move files (removes from source)
@@ -95,7 +103,7 @@ Optional overrides (defaults are baked into the script):
   --dest   DIR       Photos destination  (default: Z:\ARCHIWUM_IPHONE_PHOTOS)
   --videos DIR       Videos destination  (default: Z:\ARCHIWUM_IPHONE_VIDEOS)
   --screenshots DIR  Screenshots dest.   (default: Z:\ARCHIWUM_IPHONE_SCREENSHOTS)
-  --not-photos DIR   Other destination   (default: Z:\ARCHIWUM_IPHONE_OTHER)
+  --other DIR        Other destination   (default: Z:\ARCHIWUM_IPHONE_OTHER)
   --log-file FILE    Log file path       (default: photo_sort.log in this folder)
 
 
@@ -139,7 +147,7 @@ OUTPUT STRUCTURE
     2023\
       2023-07-14 09-00-00.png         <- no month subfolder for screenshots
     DUPLICATES\
-      ...
+      2023-07-14 09-00-00(1).png      <- near-duplicate (metadata-stripped copy)
 
   Z:\ARCHIWUM_IPHONE_OTHER\
     2023\
@@ -147,21 +155,6 @@ OUTPUT STRUCTURE
         2023-07-14 19-00-00.jpg       <- downloaded / received image
     DUPLICATES\
       ...
-
-
-HOW TO RUN — fix_duplicates.py
---------------------------------
-A separate utility that fixes any files in DUPLICATES folders that are missing
-their (n) suffix (created before the main script enforced this rule).
-
-  python fix_duplicates.py             # dry run — preview only
-  python fix_duplicates.py --execute   # actually rename
-
-Logic:
-  - Bare file alone:          photo.jpg            → photo(1).jpg
-  - Bare file + siblings:     photo.jpg            → photo(3).jpg
-                              photo(1).jpg  )
-                              photo(2).jpg  )  left untouched
 
 
 DATE EXTRACTION — HOW IT WORKS
@@ -190,21 +183,23 @@ For video files (MOV, MP4, ...):
   (iPhones do not embed a Make tag in video files.)
 
 For screenshots:
-  Detected via "Screenshot" in the XMP exif:UserComment field or EXIF
-  UserComment tag. PNG files processed by Lightroom/iOS carry this in XMP.
-  Screenshots go to ARCHIWUM_IPHONE_SCREENSHOTS regardless of Make tag.
+  Detected via the XMP exif:UserComment field containing "Screenshot" in the
+  structured rdf:Alt/rdf:li format — exactly what Windows Explorer shows as
+  "Comments" in the file's Details tab. Screenshots go to
+  ARCHIWUM_IPHONE_SCREENSHOTS regardless of the Make tag.
 
 
 SUFFIX CONVENTIONS
 ------------------
 Two different suffixes are used so you can tell at a glance what you are looking at:
 
-  filename-1.jpg      Dash suffix — same timestamp, DIFFERENT content.
+  filename-1.jpg      Dash suffix — same timestamp, DIFFERENT content (> 2 kB apart).
                       Original + edited/trimmed version of the same photo or video.
                       Both files live in the normal YYYY\MM\ folder.
 
-  filename(1).jpg     Parenthesis suffix — byte-IDENTICAL content.
-                      The same file was found in more than one source folder.
+  filename(1).jpg     Parenthesis suffix — duplicate content.
+                      Either byte-identical (same MD5) or a near-duplicate
+                      (same timestamp, size within 2 kB — metadata-stripped copy).
                       Always lives in the DUPLICATES\ subfolder.
 
 
