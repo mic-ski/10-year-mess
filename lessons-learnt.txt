@@ -1,0 +1,209 @@
+================================================================================
+  LESSONS LEARNT — iPhone Photo Organizer Project
+  June 2026
+================================================================================
+
+
+WHAT WE BUILT
+-------------
+Two Python scripts to sort a 10-year accumulation of iPhone photos and videos:
+
+  photo_sort.py       Main organizer — renames, filters and sorts all media
+  fix_duplicates.py   One-time utility — fixes existing DUPLICATES folders
+
+Source folder:  Z:\ARCHIWUM_IPHONE_BUCKET  (~109,000 files)
+
+Four sorted destinations:
+  Z:\ARCHIWUM_IPHONE_PHOTOS       Apple camera photos + DNG RAW files
+  Z:\ARCHIWUM_IPHONE_VIDEOS       All video files
+  Z:\ARCHIWUM_IPHONE_SCREENSHOTS  Screenshots (year folder only, no month)
+  Z:\ARCHIWUM_IPHONE_OTHER        Non-Apple images (downloaded, received, etc.)
+
+Naming convention:   YYYY-MM-DD HH-MM-SS.ext
+Folder structure:    YYYY\MM\ (screenshots: YYYY\ only)
+
+
+--------------------------------------------------------------------------------
+ISSUE 1 — DecompressionBombWarning flooding the terminal
+--------------------------------------------------------------------------------
+SYMPTOM:
+  PIL printed warnings like:
+  "Image size (153518328 pixels) exceeds limit of 89478485 pixels,
+   could be decompression bomb DOS attack."
+  These appeared mid-line, overwriting the progress display.
+
+CAUSE:
+  Pillow has a built-in pixel-count safety limit. Large iPhone panoramas and
+  high-resolution screenshots exceeded it. The warning used Python's warnings
+  module which printed directly to the console.
+
+SOLUTION:
+  Set Image.MAX_IMAGE_PIXELS = None immediately after importing Pillow.
+  This disables the limit entirely. Safe here because we only read EXIF
+  headers, never decompress full pixel data into memory.
+  Also added logging.captureWarnings(True) + warnings.filterwarnings('ignore')
+  to route any remaining library warnings to the log file only.
+
+
+--------------------------------------------------------------------------------
+ISSUE 2 — exifread printing "PNG file does not have exif data" noise
+--------------------------------------------------------------------------------
+SYMPTOM:
+  exifread printed informational messages to the console for every PNG file,
+  cluttering the output.
+
+CAUSE:
+  exifread uses Python's logging module (not the warnings module) for its
+  messages, so warnings.filterwarnings had no effect on it.
+
+SOLUTION:
+  logging.getLogger('exifread').setLevel(logging.CRITICAL)
+  This silences all exifread log output below CRITICAL level.
+
+
+--------------------------------------------------------------------------------
+ISSUE 3 — PNG screenshots not detected, going to ARCHIWUM_IPHONE_OTHER
+--------------------------------------------------------------------------------
+SYMPTOM:
+  iPhone screenshots saved as PNG were landing in ARCHIWUM_IPHONE_OTHER
+  instead of ARCHIWUM_IPHONE_SCREENSHOTS.
+
+CAUSE (two-part):
+  a) PNG files on iPhones carry no standard EXIF Make tag, so is_apple_camera()
+     correctly returned False — PNGs are not camera shots.
+  b) The screenshot detection function read EXIF UserComment and ImageDescription,
+     but PNG files processed through Lightroom store "Screenshot" inside XMP
+     metadata (exif:UserComment inside an XML block), not in the binary EXIF block.
+     Standard EXIF readers missed it entirely.
+
+INVESTIGATION:
+  Inspected a real PNG file from the archive using Pillow:
+    img.info.keys() revealed: ['xmp', 'XML:com.adobe.xmp', 'icc_profile', 'exif']
+  Reading img.info['xmp'] showed the XMP XML block containing:
+    <exif:UserComment><rdf:li xml:lang="x-default">Screenshot</rdf:li></exif:UserComment>
+
+SOLUTION:
+  Updated is_screenshot() to read img.info['xmp'] via Pillow and do a simple
+  case-insensitive string search for "screenshot" in the raw XMP XML.
+  No XML parsing needed — if the word appears anywhere in the XMP, it is found.
+  Kept EXIF-based detection as fallback for HEIC/JPEG files.
+  Added filename-based detection as final fallback.
+
+FIRST ATTEMPT (wrong):
+  Initially handled PNG as a special case by checking only the filename for
+  "Screenshot". This failed because files had been renamed by third-party
+  services and no longer had "Screenshot" in the name.
+
+
+--------------------------------------------------------------------------------
+ISSUE 4 — Dropbox-format filenames not recognised
+--------------------------------------------------------------------------------
+SYMPTOM:
+  Files named like "2024-11-07 12.19.48.jpg" (dots as time separator instead
+  of dashes) had no EXIF and fell back to file modification time for dating.
+
+CAUSE:
+  The filename pattern list did not include the Dropbox naming convention which
+  uses dots between hours, minutes and seconds.
+
+SOLUTION:
+  Added regex pattern:  (\d{4})-(\d{2})-(\d{2}) (\d{2})\.(\d{2})\.(\d{2})
+  Placed after the existing dashes pattern in _FN_PATTERNS. The dots are
+  properly escaped so they cannot match unintended characters.
+
+
+--------------------------------------------------------------------------------
+ISSUE 5 — First duplicate file had no (n) suffix
+--------------------------------------------------------------------------------
+SYMPTOM:
+  When a file had exactly one duplicate, the DUPLICATES folder contained a bare
+  file "2025-04-18 22-02-48.jpg" with no suffix — the same base name existed
+  in both the main YYYY\MM\ folder and the DUPLICATES\ folder.
+
+CAUSE:
+  unique_path(dup_dir / new_name) only appends (1) if the target already exists.
+  Since DUPLICATES starts empty, the first duplicate always got the bare name.
+
+SOLUTION:
+  Added numbered_path() helper that always starts from (1), never uses the
+  bare name. Used exclusively for files going to DUPLICATES.
+  unique_path() (for name collisions in the main folder) was left unchanged
+  at this point.
+
+
+--------------------------------------------------------------------------------
+ISSUE 6 — Edited versions and true duplicates looked identical
+--------------------------------------------------------------------------------
+SYMPTOM:
+  Both edited versions of a file (different content, same timestamp) and
+  true duplicates (identical content, found in multiple source folders) used
+  the same (1), (2) numbering style, making it impossible to distinguish them
+  at a glance.
+
+CAUSE:
+  unique_path() used parenthesis suffix (1) for both cases.
+
+SOLUTION:
+  Introduced two distinct suffix conventions:
+    filename-1.jpg     Dash suffix   — same timestamp, DIFFERENT content
+                                       (original + edited/trimmed version)
+                                       Lives in normal YYYY\MM\ folder.
+    filename(1).jpg    Paren suffix  — IDENTICAL byte content
+                                       (same file from multiple source folders)
+                                       Lives in DUPLICATES\ folder only.
+
+  Created dashed_unique_path() for name collisions in the main folder.
+  numbered_path() retained with parenthesis style for DUPLICATES.
+
+
+--------------------------------------------------------------------------------
+DESIGN DECISIONS WORTH REMEMBERING
+--------------------------------------------------------------------------------
+
+1. COPY before MOVE.
+   Default mode is --execute (copy), not --execute --move. Originals are kept
+   until the user manually verifies the result. Prevents accidental data loss.
+
+2. Dry run as default.
+   Running the script without --execute shows exactly what would happen.
+   Always run dry first on a large archive.
+
+3. MD5 hash for duplicate detection, not filename.
+   Same file can have different names in different source folders.
+   Hashing file content is the only reliable way to detect true duplicates.
+
+4. Routing priority matters.
+   Screenshot check runs BEFORE the Apple maker check. A screenshot taken on
+   an iPhone has Apple Make tag but should go to SCREENSHOTS, not PHOTOS.
+   Order: video → screenshot → Apple image → other image.
+
+5. PNG = never a camera photo on iPhone.
+   iPhones save camera output as JPEG or HEIC exclusively. A PNG is either
+   a screenshot, a downloaded image, or a received image — never a raw camera
+   shot. This simplifies routing logic for PNG files.
+
+6. Videos carry no Make tag.
+   iPhones do not embed a camera Make/Model tag in video files. All videos
+   are assumed to be from the device and go to ARCHIWUM_IPHONE_VIDEOS
+   without an Apple filter check.
+
+7. exifread stop_tag optimisation kept for dates but NOT for maker check.
+   Reading Make tag requires a full tag scan because LensMake lives deep in
+   the EXIF IFD, after DateTimeOriginal. Two separate reads are used:
+   one fast (stop_tag) for dates, one full for maker/screenshot detection.
+
+8. XMP is a raw XML string — no parser needed.
+   Searching for a keyword like "screenshot" in the raw XMP bytes is simpler,
+   faster, and more robust than parsing the XML tree. Used throughout.
+
+
+--------------------------------------------------------------------------------
+FILES PRODUCED
+--------------------------------------------------------------------------------
+  photo_sort.py       Main script
+  fix_duplicates.py   DUPLICATES folder repair utility
+  README.txt          Full usage documentation
+  lessons-learnt.txt  This file
+  requirements.txt    pip install list (Pillow, exifread, pillow-heif, hachoir)
+
+================================================================================
